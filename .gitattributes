@@ -1,0 +1,3 @@
+*.liquid linguist-language=Liquid
+*.py linguist-detectable=true
+*.js linguist-detectable=true
