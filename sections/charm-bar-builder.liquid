@@ -1,0 +1,1835 @@
+{% comment %}
+  Charm-bar builder v2, realistic scale + accurate slot positions.
+
+  The canvas now displays the SELECTED bracelet's photo as the backdrop.
+  Charm slots overlay the bracelet at positions that reflect real-world
+  scale, every slot is sized to `charm_size_mm / bracelet_length_mm` of
+  the visible bracelet width, so a 9 mm charm on a 200 mm bracelet fills
+  4.5 % of the width, matching what the finished product will look like.
+
+  Merchant-configurable settings:
+    * bracelet_collection : which collection provides bracelet bases
+    * charm_collection    : which collection provides draggable charms
+    * bracelet_length_mm  : the physical bracelet length in millimetres
+                            (default 200 mm = standard 8" wrist)
+    * charm_size_mm       : one charm's width in mm (default 9 mm for
+                            Italian rectangle charms; classic charms
+                            usually 12 to 18 mm)
+    * max_slots_override  : optional cap on slot count; otherwise auto
+                            computed from length / charm size
+
+  Cart submission is unchanged, bracelet + N charms as separate line
+  items sharing a `_bracelet_build_id` line-item property.
+{% endcomment %}
+
+{{ 'component-price.css' | asset_url | stylesheet_tag }}
+
+{%- liquid
+  assign bracelet_len = section.settings.bracelet_length_mm | default: 200
+  assign necklace_len = section.settings.necklace_length_mm | default: 450
+  assign charm_size = section.settings.charm_size_mm | default: 9
+  assign clasp_reserve_mm = 30
+
+  assign br_usable = bracelet_len | minus: clasp_reserve_mm
+  assign br_auto = br_usable | divided_by: charm_size
+  assign nk_usable = necklace_len | minus: clasp_reserve_mm
+  assign nk_auto = nk_usable | divided_by: charm_size
+  assign override = section.settings.max_slots_override | default: 0
+  if override > 0 and override < br_auto
+    assign br_slots = override
+  else
+    assign br_slots = br_auto
+  endif
+  if override > 0 and override < nk_auto
+    assign nk_slots = override
+  else
+    assign nk_slots = nk_auto
+  endif
+
+  assign br_pct = charm_size | times: 100.0 | divided_by: bracelet_len | round: 2
+  assign nk_pct = charm_size | times: 100.0 | divided_by: necklace_len | round: 2
+
+  # Bracelet is the default active mode; JS reads mode-specific values on toggle.
+  assign max_slots = br_slots
+  assign charm_pct = br_pct
+-%}
+
+<div class="color-{{ section.settings.color_scheme }} gradient">
+  {% comment %}
+    White-out SVG filter, matches any pixel that's near-white on ALL channels
+    and drops its alpha. Applied to every charm <img> so studio backgrounds
+    disappear cleanly without pre-processing the photos. The matrix subtracts
+    (R+G+B)*k from alpha; k=3 nukes fully white, k=2.5 keeps light beiges.
+  {% endcomment %}
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <filter id="cb-white-out" color-interpolation-filters="sRGB">
+        {% comment %}
+          Steep white-out: only pixels above ~92% brightness become
+          transparent. Below that, alpha is clamped to 1 so light-colored
+          charms (gold, silver, cream) stay fully opaque. Old matrix
+          `-1 -1 -1 3` was too aggressive, 85-95% white became 30-60%
+          transparent, washing out metallic charms after drop.
+        {% endcomment %}
+        {% comment %}
+          alpha = 23 − 8·(R+G+B): fully transparent above ~95.8% brightness
+          (kills the JPEG near-white halo that −4/12 left, that knee only
+          removed pure 255 white), fully opaque below ~91.7% so gold,
+          silver and cream charms stay solid.
+        {% endcomment %}
+        <feColorMatrix type="matrix" values="
+          1 0 0 0 0
+          0 1 0 0 0
+          0 0 1 0 0
+          -8 -8 -8 23 0"/>
+      </filter>
+    </defs>
+  </svg>
+  <charm-bar-builder
+    class="charm-bar page-width section-{{ section.id }}-padding"
+    data-mode="bracelet"
+    data-slot-count="{{ max_slots }}"
+    data-bracelet-slot-count="{{ br_slots }}"
+    data-necklace-slot-count="{{ nk_slots }}"
+    data-charm-size-pct="{{ charm_pct }}"
+    data-bracelet-charm-pct="{{ br_pct }}"
+    data-necklace-charm-pct="{{ nk_pct }}"
+    data-bracelet-length-mm="{{ bracelet_len }}"
+    data-necklace-length-mm="{{ necklace_len }}"
+    data-default-charm-mm="{{ charm_size }}"
+    {%- comment -%}
+      Uniform charm-size boost. the client: charms read too small next to the
+      chains. The chains are drawn at true size and stay there; this only
+      scales the charms, uniformly, so relative sizes stay exact.
+    {%- endcomment -%}
+    {%- assign boost_pct = section.settings.charm_boost_pct | default: 135 -%}
+    data-charm-boost="{{ boost_pct | divided_by: 100.0 }}"
+    data-necklace-bottom-only="{% if section.settings.necklace_bottom_only %}true{% else %}false{% endif %}"
+    data-necklace-bottom-pct="{{ section.settings.necklace_bottom_pct | default: 55 }}"
+    data-dangle-bottom-pct="{{ section.settings.dangle_bottom_pct | default: 40 }}"
+    data-dangle-max-slots="{{ section.settings.dangle_max_slots | default: 3 }}"
+    data-currency="{{ shop.currency }}"
+    data-money-format="{{ shop.money_format | escape }}"
+    style="--padding-top: {{ section.settings.padding_top }}px; --padding-bottom: {{ section.settings.padding_bottom }}px; --charm-pct: {{ charm_pct }}%;"
+  >
+    {%- comment -%}
+      Only take the H1 if this builder is the FIRST section on the page. On
+      /pages/charm-bar there is an image banner above it that already owns the
+      H1, and claiming it here gave that page two. On a page where the builder
+      leads, it becomes the H1, there was none at all before.
+    {%- endcomment -%}
+    {%- liquid
+      assign cb_heading_tag = 'h2'
+      if section.index == 1
+        assign cb_heading_tag = 'h1'
+      endif
+    -%}
+    {%- if section.settings.title != blank -%}
+      <{{ cb_heading_tag }} class="charm-bar__title {{ section.settings.heading_size }}">
+        {{ section.settings.title | escape }}
+      </{{ cb_heading_tag }}>
+    {%- endif -%}
+
+    {%- if section.settings.subtitle != blank -%}
+      <p class="charm-bar__subtitle">{{ section.settings.subtitle | escape }}</p>
+    {%- endif -%}
+
+    <p class="charm-bar__spec">
+      <span data-length-label>Bracelet length: {{ bracelet_len }} mm ({{ bracelet_len | divided_by: 25.4 | round: 1 }}")</span>
+      · <span>Charm size: {{ charm_size }} mm</span>
+      · <span>Max charms: <strong data-max-slots>{{ max_slots }}</strong></span>
+    </p>
+
+    {% comment %} Mode toggle: Bracelet ↔ Necklace {% endcomment %}
+    <div class="charm-bar__mode-toggle" role="tablist" aria-label="Base type">
+      <button
+        type="button"
+        class="charm-bar__mode-btn is-active"
+        role="tab"
+        aria-selected="true"
+        data-mode-btn="bracelet"
+      >Bracelet</button>
+      <button
+        type="button"
+        class="charm-bar__mode-btn"
+        role="tab"
+        aria-selected="false"
+        data-mode-btn="necklace"
+      >Necklace</button>
+    </div>
+
+    {% comment %} Step 1: choose a base (bracelet OR necklace) {% endcomment %}
+    <section class="charm-bar__step" aria-labelledby="cb-step1-heading">
+      <h3 class="charm-bar__step-heading" id="cb-step1-heading">
+        {%- comment -%}
+          Wrapped in one span: this heading is a flex row with
+          space-between, so bare text plus a nested span would drop the
+          space AND fling the two halves to opposite ends.
+        {%- endcomment -%}
+        <span>1. Choose your <span data-mode-word>bracelet</span></span>
+      </h3>
+
+      {%- assign mode_list = "bracelet,necklace" | split: "," -%}
+      {%- for mode in mode_list -%}
+        {%- if mode == "bracelet" -%}
+          {%- assign coll_handle = section.settings.bracelet_collection | default: "chains" -%}
+        {%- else -%}
+          {%- assign coll_handle = section.settings.necklace_collection | default: "necklaces" -%}
+        {%- endif -%}
+        {%- assign bases = collections[coll_handle] -%}
+        <div
+          class="charm-bar__bases"
+          data-bases
+          data-mode-group="{{ mode }}"
+          role="radiogroup"
+          aria-label="{{ mode | capitalize }} base"
+          {% if mode != "bracelet" %}hidden{% endif %}
+        >
+          {%- if bases.products_count == 0 -%}
+            <p class="charm-bar__empty">
+              No {{ mode }} bases in the <em>{{ coll_handle }}</em>
+              collection yet, a merchant needs to add products to it before this builder works.
+            </p>
+          {%- else -%}
+            {%- comment -%}
+              REGION WITH NO SHIPPING.
+
+              Shopify reports every variant as unavailable in a market it can't
+              deliver to. Combined with the sold-out filter below, that empties
+              the whole builder, the shopper gets a heading, a size picker and
+              nothing to pick, which reads as broken rather than as "we don't
+              ship here". Applies to any country outside the shipping zones,
+              and now to the US as well.
+
+              Counting first so we can say what's actually going on.
+            {%- endcomment -%}
+            {%- assign available_bases = 0 -%}
+            {%- for b in bases.products limit: 60 -%}
+              {%- if b.available -%}{%- assign available_bases = available_bases | plus: 1 -%}{%- endif -%}
+            {%- endfor -%}
+            {%- if available_bases == 0 -%}
+              <p class="charm-bar__empty charm-bar__empty--region">
+                We're not shipping to
+                <strong>{{ localization.country.name | default: 'your country' }}</strong>
+                at the moment, so the builder is closed here.
+                <a href="/pages/shipping">Where we ship</a> ·
+                <a href="/pages/contact">Get in touch</a>
+              </p>
+            {%- endif -%}
+          {%- endif -%}
+          {%- for base in bases.products limit: 60 -%}
+            {%- comment -%}
+              Sold-out bases are not offered, same rule as the charm palette
+              (Geri: don't show it when it isn't available). Designing a whole
+              necklace on a chain that cannot ship is the worst version of
+              this, since every charm choice hangs off that one pick.
+
+              None are sold out today; this is here so it stays true when one
+              is. `base.available` is false only when EVERY variant is
+              unavailable, so a chain with one size left still shows.
+            {%- endcomment -%}
+            {%- unless base.available -%}{%- continue -%}{%- endunless -%}
+            {%- assign variant = base.selected_or_first_available_variant -%}
+            {%- assign chain_shape = base.metafields.chain.shape | default: 'oval' -%}
+            {%- assign chain_rx    = base.metafields.chain.radius_x_pct | default: 42 -%}
+            {%- assign chain_ry    = base.metafields.chain.radius_y_pct | default: 38 -%}
+            {%- assign chain_cy    = base.metafields.chain.center_y_pct | default: 0 -%}
+            {%- assign chain_gap   = base.metafields.chain.clasp_gap_deg | default: 40 -%}
+            {%- assign chain_holes_raw = base.metafields.chain.hole_positions.value -%}
+            {%- if chain_holes_raw -%}
+              {%- assign chain_holes = chain_holes_raw | json -%}
+            {%- else -%}
+              {%- assign chain_holes = '' -%}
+            {%- endif -%}
+            <label class="charm-bar__base" data-base-tile>
+              <input
+                type="radio"
+                name="cb-base-{{ mode }}"
+                value="{{ variant.id }}"
+                data-base-input
+                data-mode="{{ mode }}"
+                data-price="{{ variant.price }}"
+                data-title="{{ base.title | escape }}"
+                data-image="{% if base.featured_image %}{{ base.featured_image | image_url: width: 1400 }}{% endif %}"
+                data-chain-shape="{{ chain_shape }}"
+                data-chain-rx="{{ chain_rx }}"
+                data-chain-ry="{{ chain_ry }}"
+                data-chain-cy="{{ chain_cy }}"
+                data-chain-gap="{{ chain_gap }}"
+                data-chain-holes="{{ chain_holes | escape }}"
+                {%- comment -%}
+                  Solid-weave chains (herringbone, wheat, curb) have no open
+                  links, so a charm can't be fixed at a chosen point, it
+                  threads on and slides to the lowest point. Flagged per product
+                  so the builder places slots along the bottom only and tells
+                  the shopper what to expect.
+                {%- endcomment -%}
+                data-dangle-only="{% if base.metafields.chain.dangle_only.value %}true{% else %}false{% endif %}"
+                {%- comment -%}
+                  The chain's DRAWN path length, in the same canvas-% units the
+                  hole positions use, measured offline by
+                  scripts/shopify-admin/chain-loop-length.py. Without it the
+                  builder falls back to the perimeter of the polygon through
+                  the traced holes, which is only honest for a bracelet, on a
+                  necklace the holes are the bottom curve alone, so that
+                  polygon comes out about HALF the real chain and every charm
+                  renders at the minimum size.
+                {%- endcomment -%}
+                data-loop-cqi="{{ base.metafields.chain.loop_cqi.value | default: '' }}"
+                {%- capture var_json -%}[{%- for v in base.variants -%}{"id":{{ v.id }},"title":{{ v.title | json }},"price":{{ v.price }}}{%- unless forloop.last -%},{%- endunless -%}{%- endfor -%}]{%- endcapture %}
+                data-variants="{{ var_json | escape }}"
+                {% if mode == "bracelet" and forloop.first %}checked{% endif %}
+                {% if mode != "bracelet" %}disabled{% endif %}
+              >
+              <span class="charm-bar__base-visual">
+                {%- if base.featured_image -%}
+                  {{ base.featured_image | image_url: width: 200 | image_tag: loading: 'lazy', alt: base.title, class: 'charm-bar__base-image' }}
+                {%- else -%}
+                  {{ 'product-1' | placeholder_svg_tag: 'charm-bar__base-image' }}
+                {%- endif -%}
+                <span class="charm-bar__base-name">{{ base.title | escape }}</span>
+                <span class="charm-bar__base-price">{{ variant.price | money }}</span>
+              </span>
+            </label>
+          {%- endfor -%}
+        </div>
+      {%- endfor -%}
+    </section>
+
+    {% comment %} Step 2: choose a size (own dedicated step, always visible) {% endcomment %}
+    <section class="charm-bar__step" aria-labelledby="cb-step2-heading" data-size-wrap>
+      <h3 class="charm-bar__step-heading" id="cb-step2-heading">2. Pick your size</h3>
+      <div class="charm-bar__sizes" data-size-picker aria-label="Length"></div>
+      <p class="charm-bar__size-caption" data-size-caption>Pick a chain in step 1 to see size options.</p>
+
+      {%- comment -%}
+        CUSTOM LENGTH. the client charges extra length in 2-inch steps at a flat
+        rate each, so this is one $5 add-on product added N times rather than
+        a variant per length, 22" off an 18" chain is two steps, 26" is four.
+        One SKU covers every length anyone asks for.
+
+        The extra inches also feed braceletLenMm, so the charm scale stays
+        honest: the same charm really does take up less of a longer chain.
+      {%- endcomment -%}
+      {%- comment -%}
+        Resolve the handle FIRST. Liquid does not accept a filter inside a
+        bracket lookup, so `all_products[settings.x | default: 'y']` silently
+        yields nil and the whole block disappears.
+      {%- endcomment -%}
+      {%- assign addon_handle = section.settings.length_addon_handle -%}
+      {%- if addon_handle == blank -%}{%- assign addon_handle = 'custom-chain-length' -%}{%- endif -%}
+      {%- assign addon = all_products[addon_handle] -%}
+      {%- if addon and addon.selected_or_first_available_variant -%}
+        <div class="charm-bar__extra" data-extra-length
+             data-addon-variant="{{ addon.selected_or_first_available_variant.id }}"
+             data-addon-price="{{ addon.selected_or_first_available_variant.price }}"
+             data-step-inches="{{ section.settings.length_step_inches | default: 2 }}">
+          <span class="charm-bar__extra-label">Need it longer?</span>
+          <div class="charm-bar__extra-btns" role="radiogroup" aria-label="Extra length"
+               data-max-steps="{{ section.settings.length_max_steps | default: 4 }}"></div>
+          <p class="charm-bar__extra-note" data-extra-note></p>
+        </div>
+      {%- endif -%}
+    </section>
+
+    <div class="charm-bar__workspace">
+    {% comment %} Step 3: realistic bracelet preview + slots {% endcomment %}
+    <section class="charm-bar__step" aria-labelledby="cb-step3-heading">
+      <h3 class="charm-bar__step-heading" id="cb-step3-heading">
+        <span>3. Add up to <span data-max-slots-inline>{{ max_slots }}</span> charms</span>
+        <span class="charm-bar__slot-count" data-slot-summary>0 of {{ max_slots }}</span>
+      </h3>
+
+      <div class="charm-bar__canvas-wrap">
+        {% comment %}
+          The viewport crops the canvas WITHOUT resizing it. A necklace is
+          shown from the bottom half only (the client: "people don't need to see
+          the whole chain"), and the only safe way to do that is to leave the
+          3:4 canvas exactly as it is, every hole position is a percentage of
+          it, and hide the part of it we don't want.
+        {% endcomment %}
+        <div class="charm-bar__viewport" data-viewport>
+        <div class="charm-bar__canvas" data-canvas>
+          {% comment %}
+            Bracelet backdrop CONTAINS the slots so they inherit the chain's
+            sway animation, charms stay physically attached to the chain
+            visually. The chain image is a sibling to the slots inside this
+            same swaying container.
+          {% endcomment %}
+          <div class="charm-bar__bracelet-bg" data-bracelet-img>
+            <img alt="" data-bracelet-image>
+            {% comment %} Fallback chain graphic if no image exists {% endcomment %}
+            <svg class="charm-bar__chain-fallback" viewBox="0 0 1000 200" preserveAspectRatio="xMidYMid meet" data-chain-fallback aria-hidden="true">
+              <line x1="30" y1="100" x2="970" y2="100" stroke="rgba(0,0,0,0.35)" stroke-width="3" stroke-dasharray="8 6"/>
+              <circle cx="30" cy="100" r="10" fill="none" stroke="rgba(0,0,0,0.4)" stroke-width="3"/>
+              <circle cx="970" cy="100" r="10" fill="none" stroke="rgba(0,0,0,0.4)" stroke-width="3"/>
+            </svg>
+
+            {% comment %} Slots overlay, child of the chain container so they move with it {% endcomment %}
+            <ol class="charm-bar__slots" data-slots role="list" aria-label="Your bracelet">
+              {%- for i in (1..max_slots) -%}
+                <li class="charm-bar__slot" data-slot="{{ forloop.index0 }}" tabindex="0" aria-label="Slot {{ forloop.index }}, empty"></li>
+              {%- endfor -%}
+            </ol>
+          </div>
+        </div>
+        </div>
+        {%- comment -%}
+          Shown only for solid-weave chains, where charms cannot be fixed in
+          place. the client: "we need to make sure people know they will just hang on
+          the bottom."
+        {%- endcomment -%}
+        <p class="charm-bar__dangle-note" data-dangle-note hidden>
+          <strong>Heads up:</strong> this is a solid woven chain, so there are no
+          open links to clip onto. Your charms thread on and
+          <strong>gather along the bottom</strong>, they can't be spaced out
+          along the sides. It holds fewer charms than a linked chain for the same
+          reason.
+        </p>
+
+        {%- comment -%}
+          Preview hides the editing furniture so the shopper can look at what
+          they have actually made. the client: "we need a preview button so people
+          can see it without the x's".
+        {%- endcomment -%}
+        <div class="charm-bar__canvas-actions">
+          <button type="button" class="charm-bar__preview-toggle" data-preview-toggle
+                  aria-pressed="false" hidden>
+            <span data-preview-label>Preview</span>
+          </button>
+          {%- comment -%}
+            the client asked for this: leave a gap where the next charm would have
+            gone. Auto-place walks the spots in her fill order, so without a
+            way to pass on one you can only build outward from the centre.
+          {%- endcomment -%}
+          <button type="button" class="charm-bar__skip" data-skip-charm>
+            Skip a spot
+          </button>
+          <button type="button" class="charm-bar__clear-all" data-clear-all hidden>
+            Clear all
+          </button>
+        </div>
+
+
+      </div>
+    </section>
+
+    {% comment %} Step 4: category filter + charm palette {% endcomment %}
+    <section class="charm-bar__step" aria-labelledby="cb-step4-heading">
+      <h3 class="charm-bar__step-heading" id="cb-step4-heading">4. Drag or tap charms to add</h3>
+
+      {%- assign charms = collections[section.settings.charm_collection] -%}
+      {%- assign themes = 'theme-flowers,theme-food-drink,theme-hearts,theme-animals,theme-symbols,theme-fashion,theme-birthstones,theme-faith,theme-travel,theme-sports-hobbies,theme-celestial,theme-initials,theme-kids,theme-affirmations,theme-meme,theme-other' | split: ',' -%}
+
+      <div class="cb-metal-tabs" data-metal-tabs role="radiogroup" aria-label="Charm metal">
+        <span class="cb-metal-label">Metal:</span>
+        <button type="button" class="cb-metal-tab is-active" data-metal="all" role="radio" aria-checked="true">Any</button>
+        <button type="button" class="cb-metal-tab" data-metal="Gold" role="radio" aria-checked="false">Gold</button>
+        <button type="button" class="cb-metal-tab" data-metal="Silver" role="radio" aria-checked="false">Silver</button>
+      </div>
+
+      <div class="cb-cat-tabs" data-cat-tabs role="tablist" aria-label="Charm category">
+        <button type="button" class="cb-cat-tab is-active" data-cat="all" role="tab" aria-selected="true">
+          <span class="cb-cat-tab__label">All</span>
+          <span class="cb-cat-tab__count">{{ charms.products_count }}</span>
+        </button>
+        {%- comment -%}
+          Skip a category that has almost nothing in it. The tab row read
+          "Flowers & Nature 64 … Kids 3, Affirmations 3, Meme & Humor 1", and a
+          tab that opens onto a single charm looks broken rather than curated.
+          Those charms are all still reachable under All.
+        {%- endcomment -%}
+        {%- assign min_cat = section.settings.min_category_count | default: 5 -%}
+        {%- for h in themes -%}
+          {%- assign c = collections[h] -%}
+          {%- if c.products_count >= min_cat -%}
+            {%- assign tag_slug = h | remove_first: 'theme-' -%}
+            <button type="button" class="cb-cat-tab" data-cat="theme:{{ tag_slug }}" role="tab" aria-selected="false">
+              <span class="cb-cat-tab__label">{{ c.title }}</span>
+              <span class="cb-cat-tab__count">{{ c.products_count }}</span>
+            </button>
+          {%- endif -%}
+        {%- endfor -%}
+      </div>
+
+      {% comment %}
+        Palette is populated CLIENT-SIDE via /collections/HANDLE/products.json.
+        Liquid's `{% for %}` over collection.products caps at 50 no matter
+        the `limit`, which meant tiny themes (Kids 7, Meme 1, Affirmations 3)
+        would never appear in the DOM because their charms sit past position
+        50 by sort order. Fetching each theme's own collection on demand
+        guarantees every pill returns real results.
+      {% endcomment %}
+      {% comment %}
+        Real measured charm dimensions, as {productId: [widthMm, heightMm]}.
+        products.json carries no metafields, so without this every charm fell
+        back to the default size and the whole build rendered at one uniform
+        scale. A Liquid loop can't supply them either (same 50 cap), so the map
+        is precomputed into a single shop metafield by
+        scripts/shopify-admin/publish-charm-dimensions.mjs, re-run that after
+        measuring more charms.
+      {% endcomment %}
+      {%- comment -%}
+        A `json`-type metafield comes back already parsed, so printing it bare
+        yields Ruby hash syntax ({"id"=>[4, 19]}) which JSON.parse rejects, 
+        `| json` re-serialises it properly. The empty fallback is written as
+        `null` rather than a literal {} because a brace pair inside an output
+        tag would terminate the tag early.
+      {%- endcomment -%}
+      {%- assign charm_dims_json = shop.metafields.charmbar.charm_dims.value -%}
+      <script type="application/json" data-charm-dims>
+        {%- if charm_dims_json != blank -%}{{ charm_dims_json | json }}{%- else -%}null{%- endif -%}
+      </script>
+
+      <div
+        class="charm-bar__palette"
+        data-palette
+        data-charm-collection="{{ section.settings.charm_collection | default: 'charms' }}"
+        data-default-w-mm="{{ section.settings.charm_size_mm | default: 9 }}"
+        role="list"
+        aria-label="Available charms"
+      >
+        <p class="charm-bar__palette-loading" data-palette-loading>Loading charms…</p>
+      </div>
+      <p class="cb-cat-empty" data-cat-empty hidden>No charms in this category yet, try another.</p>
+    </section>
+    
+    {%- comment -%}
+      These notes used to live inside step 3. On a phone that whole step is
+      position:sticky, so the notes rode along with the chain and ate most of
+      the screen -- the charm list then scrolled in the sliver underneath and
+      the text ran over it. Out here they scroll normally; on desktop the rule
+      below puts them back under the canvas column where they were.
+    {%- endcomment -%}
+    <div class="charm-bar__notes">
+        {%- comment -%}
+          the client asked for both of these in writing: charms are rendered from her
+          own millimetre measurements, but a photo is never exact, and the
+          spacing on screen is a tidy approximation of how she'll actually make
+          it. Better said plainly here than discovered after it arrives.
+        {%- endcomment -%}
+        <p class="charm-bar__fit-note">
+          Charms are shown close to their real size, but may be slightly
+          different in person. Your charms will be spaced evenly along the chain
+          so the finished piece looks its best.
+        </p>
+
+        {%- comment -%}
+          A heavy charm drags its spot down and pulls the lighter ones sideways,
+          so the finished piece is balanced by weight rather than built exactly
+          to the on-screen order. Said up front so it isn't a surprise.
+        {%- endcomment -%}
+        <p class="charm-bar__fit-note charm-bar__fit-note--weight">
+          Some of your charms may end up in different positions than shown, 
+          we balance the piece by weight so it hangs its best.
+        </p>
+
+        <p class="charm-bar__scale-note">
+          Drawn to scale, one charm slot ≈ {{ charm_size }} mm
+          (<span data-scale-pct>{{ charm_pct }}</span>% of the
+          <span data-mode-word>bracelet</span>'s
+          <span data-mode-length>{{ bracelet_len }}</span> mm length).
+        </p>
+    </div>
+</div>
+
+    {% comment %} Step 5: summary + add-to-cart {% endcomment %}
+    <section class="charm-bar__step charm-bar__summary" aria-labelledby="cb-step5-heading">
+      <h3 class="charm-bar__step-heading" id="cb-step5-heading">5. Review and add to cart</h3>
+      {%- comment -%}
+        Odd-charm warning for necklaces. Its own element rather than the shared
+        status line, which several handlers clear right after a charm is
+        placed, the message appeared and vanished in the same tick.
+      {%- endcomment -%}
+      <p class="charm-bar__odd-note" data-odd-note hidden></p>
+
+      <dl class="charm-bar__totals" data-totals>
+        <div><dt data-mode-word-cap>Bracelet</dt><dd data-total-base>, </dd></div>
+        <div><dt>Charms (<span data-count>0</span>)</dt><dd data-total-charms>, </dd></div>
+        <div class="charm-bar__totals-grand"><dt>Total</dt><dd data-total-grand>, </dd></div>
+      </dl>
+      <button
+        type="button"
+        class="charm-bar__add button button--full-width button--primary"
+        data-add-to-cart
+        disabled
+      >
+        {%- comment -%}
+          The whole label lives in ONE span. `.button` is a flex container, and
+          flex containers drop whitespace-only text nodes, with the label as
+          bare text plus a nested span it rendered "Addbracelet+ charms to
+          cart". Inside a single span, normal inline layout keeps the spaces.
+        {%- endcomment -%}
+        <span>Add <span data-mode-word>bracelet</span> + charms to cart</span>
+      </button>
+      <p class="charm-bar__status" data-status role="status" aria-live="polite"></p>
+    </section>
+  </charm-bar-builder>
+</div>
+
+<style>
+  .charm-bar__title { text-align: center; margin: 0 0 0.4rem; }
+  .charm-bar__subtitle { text-align: center; margin: 0 0 0.5rem; opacity: 0.75; max-width: 40rem; margin-inline: auto; }
+  .charm-bar__spec {
+    text-align: center; font-size: 0.85rem; opacity: 0.7; margin: 0 0 2rem;
+    display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap;
+  }
+
+  .charm-bar__step { margin-bottom: 2.5rem; }
+  .charm-bar__step-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 0.5rem; margin: 0 0 1rem; font-size: 1.15rem; }
+  .charm-bar__slot-count { font-size: 0.9rem; opacity: 0.7; font-weight: normal; }
+  .charm-bar__empty { padding: 1.5rem; text-align: center; opacity: 0.7; border: 1px dashed currentColor; border-radius: 8px; }
+
+  /* Mode toggle, Bracelet ↔ Necklace */
+  .charm-bar__mode-toggle {
+    display: inline-flex;
+    gap: 0;
+    margin: 0 auto 2rem;
+    padding: 4px;
+    border-radius: 999px;
+    background: rgba(0,0,0,0.06);
+    justify-self: center;
+  }
+  charm-bar-builder { display: block; }
+  .charm-bar__mode-toggle { display: flex; width: max-content; margin-inline: auto; }
+  .charm-bar__mode-btn {
+    appearance: none;
+    border: 0;
+    padding: 0.55rem 1.5rem;
+    font: inherit;
+    font-weight: 600;
+    color: currentColor;
+    background: transparent;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 0.18s ease, color 0.18s ease;
+    min-width: 8.5rem;
+  }
+  .charm-bar__mode-btn.is-active {
+    background: rgb(var(--color-foreground));
+    color: rgb(var(--color-background));
+  }
+  .charm-bar__mode-btn:not(.is-active):hover { background: rgba(0,0,0,0.08); }
+
+  /* Bases, scrollable when many are present */
+  .charm-bar__bases {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 0.75rem;
+    max-height: 30rem;
+    overflow-y: auto;
+    padding: 4px;
+    scrollbar-width: thin;
+  }
+  /* [hidden] must beat `display: grid`, the mode toggle relies on it. */
+  .charm-bar__bases[hidden] { display: none; }
+  /* Uniform SQUARE tiles: whole box is 1:1, image fills the top, tiny
+     caption pinned to the bottom. Every tile is the same size. */
+  .charm-bar__base {
+    position: relative;
+    cursor: pointer;
+    aspect-ratio: 1 / 1;
+  }
+  .charm-bar__base input { position: absolute; opacity: 0; pointer-events: none; }
+  .charm-bar__base-visual {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    padding: 0.4rem;
+    border: 2px solid transparent;
+    border-radius: 10px;
+    text-align: center;
+    transition: border-color 0.15s ease;
+    box-sizing: border-box;
+    overflow: hidden;
+  }
+  .charm-bar__base:hover .charm-bar__base-visual { border-color: rgba(0,0,0,0.15); }
+  .charm-bar__base input:checked + .charm-bar__base-visual { border-color: rgb(var(--color-foreground)); background: rgba(0,0,0,0.03); }
+  .charm-bar__base-image {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    background: rgba(0,0,0,0.02);
+    border-radius: 6px;
+    display: block;
+  }
+  .charm-bar__base-name {
+    display: -webkit-box;
+    -webkit-line-clamp: 1;
+    -webkit-box-orient: vertical;
+    line-clamp: 1;
+    overflow: hidden;
+    font-size: 0.72rem;
+    line-height: 1.2;
+    margin: 0.25rem 0 0;
+    flex: 0 0 auto;
+  }
+  .charm-bar__base-price {
+    display: block;
+    font-weight: 600;
+    font-size: 0.75rem;
+    flex: 0 0 auto;
+    line-height: 1.1;
+  }
+
+  /* Canvas, no background box; chain image is the visual, charms wrap around it.
+     Necklace photos are portrait teardrops; a portrait aspect-ratio lets the
+     chain fill the frame instead of being centered in whitespace. Bracelet
+     chains are similar closed-loop teardrops so this works for both modes. */
+  /* How tall the piece is allowed to be on a desktop screen. Everything in
+     the workspace is sized off this so the canvas and the charm palette end
+     up the same height and the whole builder fits without scrolling. */
+  charm-bar-builder { --cb-desk-h: 68vh; }
+
+  .charm-bar__canvas-wrap { text-align: center; max-width: 900px; margin-inline: auto; }
+
+  /* HALF NECKLACE (the client, twice: "the necklaces should only be half … people
+     don't need to see the whole chain").
+
+     The canvas below stays 3:4 forever, every traced hole is stored as a
+     percentage of a 3:4 box, so changing that aspect would move every charm
+     off its hole. Instead this viewport is a window onto the canvas: it takes
+     a shorter box and slides the canvas up inside it, so the clasp and the
+     long side chains fall outside the frame and only the charm-bearing bottom
+     curve is on screen. Nothing about the coordinate system moves.
+
+     Bracelets are worn as a full loop, so they are never cropped. */
+  .charm-bar__viewport { position: relative; width: 100%; }
+  .charm-bar__viewport.is-cropped {
+    overflow: hidden;
+    aspect-ratio: var(--cb-view-ar, 3 / 4);
+  }
+  .charm-bar__viewport.is-cropped .charm-bar__canvas {
+    position: absolute;
+    top: 0; left: 0;
+    /* percentage translate resolves against the canvas's OWN height, which is
+       the same unit the crop is measured in */
+    transform: translateY(calc(-1 * var(--cb-crop-top, 0%)));
+  }
+  .charm-bar__canvas {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 3 / 4;                 /* portrait, hugs necklace/bracelet teardrop shape */
+    background: transparent;
+    border-radius: 0;
+    /* MUST clip: the --cb-zoom scale enlarges the chain photo, and its
+       opaque white studio background would otherwise bleed over the
+       category chips below the canvas, hiding them AND stealing their
+       clicks. Zoom padding keeps the jewelry itself inside the frame. */
+    overflow: hidden;
+    margin-bottom: 0.75rem;
+    container-type: inline-size;         /* enables cqi units for slot radius */
+  }
+  /* The ?trace=1 merchant tracer hangs its panel outside the canvas, 
+     don't clip while it's open. */
+  .charm-bar__canvas:has(.cb-tracer) { overflow: visible; }
+
+  /* Bracelet image fills the canvas area, centred; sways gently.
+     --cb-zoom scales chain + slots TOGETHER (slots live inside this
+     container, so hole alignment survives), JS computes it from the
+     traced hole bbox so the jewelry fills the frame instead of floating
+     in studio whitespace. */
+  .charm-bar__bracelet-bg {
+    position: absolute; inset: 0;
+    display: flex; align-items: center; justify-content: center;
+    transform: scale(var(--cb-zoom, 1));
+    transform-origin: var(--cb-zoom-origin, 50% 15%);
+    /* Sway animation removed per merchant feedback, the chain sits still;
+       only the one-shot drop-in plays when a base is selected. */
+  }
+  .charm-bar__bracelet-bg.is-just-loaded { animation: cb-chain-drop 0.9s cubic-bezier(.34,1.56,.64,1) 1; }
+  .charm-bar__bracelet-bg img { max-width: 100%; max-height: 100%; object-fit: contain; opacity: 0; transition: opacity 0.3s ease; mix-blend-mode: multiply; }
+  .charm-bar__bracelet-bg img[src] { opacity: 1; }
+  .charm-bar__bracelet-bg img[src] + .charm-bar__chain-fallback { display: none; }
+  .charm-bar__chain-fallback { position: absolute; inset: 0; width: 100%; height: 100%; }
+
+  @keyframes cb-chain-drop {
+    0%   { transform: translateY(-20px) rotate(-5deg) scale(var(--cb-zoom, 1)); opacity: 0; }
+    50%  { transform: translateY(4px)   rotate( 3deg) scale(var(--cb-zoom, 1)); opacity: 1; }
+    100% { transform: translateY(0)     rotate( 0deg) scale(var(--cb-zoom, 1)); }
+  }
+
+  /* Slots wrap AROUND the chain (closed oval, clasp at top).
+     Positioned radially with transform: rotate + translate. Container
+     query units (cqi) let the radius scale with canvas size. Slot 0
+     starts just right of the clasp; slot N ends just left. */
+  .charm-bar__slots {
+    position: absolute; inset: 0;
+    list-style: none;
+    margin: 0; padding: 0;
+    z-index: 3;
+    pointer-events: none;
+  }
+  .charm-bar__slot {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    /* HITBOX = hole spacing. JS measures the distance between neighbouring
+       traced holes and sets --slot-w to ~90% of it, so adjacent hitboxes
+       never overlap and a click near a hole always selects THAT hole, 
+       not whichever neighbour happens to sit later in the DOM. Fallback
+       keeps the old formula for bases without traced holes. */
+    /* Container-query units are iOS 16+. On older iPhones the cqi
+       declaration below is thrown out, so this %-based one is what survives.
+       The maths is identical: a slot's containing block IS the canvas, so
+       1% of it equals 1cqi. Without this the slot gets no width and every
+       placed charm is invisible on iOS 15 and under. */
+    width: max(14%, min(21%, calc(var(--charm-pct) * 1.72)));
+    width: var(--slot-w, max(14cqi, min(21cqi, calc(var(--charm-pct) * 1.72))));
+    aspect-ratio: 1 / 1.2;                /* slightly taller: ring + charm below */
+    display: flex; align-items: flex-start; justify-content: center;
+    pointer-events: auto;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+
+    /* Ellipse-mode fallback (used when bracelet has NO chain.hole_positions). */
+    --gap-angle: var(--chain-gap, 40deg);
+    --arc: calc(360deg - var(--gap-angle));
+    --slots-total: var(--slot-count, 5);
+    --step: calc(var(--arc) / max(1, calc(var(--slots-total) - 1)));
+    --start: calc(-90deg + var(--gap-angle) / 2);
+    --this-angle: calc(var(--start) + var(--slot-idx, 0) * var(--step));
+    --rx: var(--chain-rx, 42cqi);
+    --ry: var(--chain-ry, 38cqi);
+    --cy: var(--chain-cy, 0cqi);
+
+    /* Ring anchor: the slot's ring point (--ring-y down from the top)
+       lands on the chain, the ::before ring sits in the hole and the
+       charm hangs below it. Hole-mode JS uses the same -11% offset in
+       its inline transform, so both modes share one attachment look. */
+    --ring-y: 11%;
+    transform:
+      translate(-50%, -11%)
+      translate(
+        calc(sin(var(--this-angle)) * var(--rx)),
+        calc(cos(var(--this-angle)) * -1 * var(--ry) + var(--cy))
+      );
+    transform-origin: 50% 0%;
+
+    transition: background 0.15s ease;
+    z-index: 3;
+  }
+  /* Stacking when charms crowd each other: empty attach rings float above
+     placed charms so their hitboxes stay reachable even when a big charm
+     hangs across them; the hovered charm pops to the top so its remove
+     button is always clickable. */
+  .charm-bar__slot.is-filled { z-index: 2; }
+  .charm-bar__slot.is-filled:focus-visible { z-index: 5; }
+  /* Set by JS alpha hit-testing: the charm whose CUTOUT is under the
+     pointer, not whichever box is on top, comes forward. */
+  .charm-bar__slot.is-filled.is-front { z-index: 6; }
+
+  /* Empty-state attach-point marker, hollow dark ring sitting right ON
+     the chain hole (the slot's ring point, --ring-y from the top, is
+     anchored to the hole by the slot transform). Bigger + darker than v3
+     so shoppers actually see where charms will land. */
+  .charm-bar__slot:not(.is-filled)::before {
+    content: '';
+    position: absolute;
+    top: var(--ring-y, 11%); left: 50%;
+    transform: translate(-50%, -50%);
+    /* Marker fills most of the hitbox so what you SEE ≈ what you CLICK,
+       and the white halo is nearly gone, just enough to lift the dashes
+       off busy chain photos. */
+    width: 58%; aspect-ratio: 1 / 1;
+    border-radius: 50%;
+    border: 2px dashed rgba(30, 25, 15, 0.55);
+    background: rgba(255, 255, 255, 0.14);
+    box-shadow: 0 1px 3px rgba(0,0,0,0.15);
+    z-index: 5;
+    transition: transform 0.2s ease, border-color 0.2s;
+  }
+  /* Filled: a small metallic jump ring sits IN the hole, bridging chain
+     and charm, the visual "attachment" the centred layout was missing. */
+  .charm-bar__slot.is-filled::before {
+    content: '';
+    position: absolute;
+    top: var(--ring-y, 11%); left: 50%;
+    transform: translate(-50%, -50%);
+    width: 22%; aspect-ratio: 1 / 1;
+    border-radius: 50%;
+    border: 2px solid rgba(110, 92, 55, 0.9);
+    background: transparent;
+    box-shadow: inset 0 0 2px rgba(255,255,255,0.7), 0 1px 2px rgba(0,0,0,0.25);
+    z-index: 4;
+  }
+  .charm-bar__slot.is-filled::after { content: none; }
+  /* Charm image HANGS from the ring, its bail overlaps the jump ring so
+     the charm looks physically attached instead of floating below. */
+  .charm-bar__slot.is-filled img {
+    position: absolute;
+    top: 6%; left: 0;
+    margin: 0;
+    width: 100%; height: 94%;
+    object-fit: contain;
+    object-position: top center;
+  }
+  /* A bracelet is photographed from ABOVE, lying flat, so its charms splay
+     outward from the loop rather than all hanging downwards. On the top half
+     that means upward, the client: "since its a top view she wants top half to
+     have charms going up instead of down". The charm is turned so its jump
+     ring still meets the hole; only the body swings out the other way.
+     Necklaces are worn hanging, so they are never flipped. */
+  .charm-bar__slot.is-up.is-filled img {
+    top: auto; bottom: 6%;
+    object-position: bottom center;
+    transform: rotate(180deg);
+  }
+  .charm-bar__slot.is-up.is-filled::before { top: auto; bottom: var(--ring-y, 11%); }
+
+  .charm-bar__slot:focus-visible { outline: 2px solid rgb(var(--color-foreground)); outline-offset: 4px; border-radius: 8px; }
+  .charm-bar__slot.is-drag-over { animation-play-state: paused; }
+  .charm-bar__slot.is-drag-over::before { border-color: rgb(var(--color-foreground)); background: rgba(255,255,255,0.6); }
+  .charm-bar__slot.is-filled {
+    background: transparent;
+    filter: drop-shadow(0 3px 4px rgba(0,0,0,0.25));
+  }
+  .charm-bar__slot.is-just-added { animation: cb-slot-dropin 0.7s cubic-bezier(.34,1.56,.64,1); }
+  .charm-bar__slot.is-rejected  { animation: cb-slot-reject 0.35s ease-in-out; }
+  .charm-bar__slot img {
+    width: 100%; height: 100%;
+    object-fit: contain;                  /* keep charm's real proportions */
+    border-radius: 0;
+    display: block;
+    background: transparent;
+    padding: 0;
+    /* NO filter here. processCharm() has already chroma-keyed this image on a
+       canvas, so it arrives as a real cutout, and `filter: url(#id)` on an
+       <img> is unreliable in Safari, where a reference that fails to resolve
+       paints the element solid BLACK. That is what turned every placed charm
+       on iPhone into a black disc with an X. */
+  }
+
+  @keyframes cb-slot-dropin {
+    0%   { opacity: 0; scale: 0.6;  rotate: -20deg; }
+    50%  { opacity: 1; scale: 1.15; rotate:  10deg; }
+    100% { opacity: 1; scale: 1;    rotate:  0deg; }
+  }
+  @keyframes cb-slot-reject {
+    0%, 100% { translate: 0 0; }
+    25%      { translate: -4px 0; rotate: -6deg; }
+    75%      { translate:  4px 0; rotate:  6deg; }
+  }
+  /* Number inside each empty attach ring, "select charms 1-11" */
+  .charm-bar__slot-num {
+    position: absolute;
+    top: var(--ring-y, 11%); left: 50%;
+    transform: translate(-50%, -50%);
+    font-size: clamp(9px, 2.4cqi, 13px);
+    font-weight: 700;
+    line-height: 1;
+    color: rgba(30, 25, 15, 0.72);
+    pointer-events: none;
+    z-index: 6;
+  }
+  .charm-bar__slot.is-filled .charm-bar__slot-num { display: none; }
+
+  /* Sized as a FRACTION of the slot, not a fixed 18px. The slot shrinks on a
+     phone and the whole layer is scaled by --cb-zoom on top of that, so a
+     fixed pixel button ended up larger than the charm it belonged to and
+     covered the thing the shopper was trying to look at. Bounds keep it
+     tappable on a small phone and modest on a big screen. */
+  .charm-bar__slot-remove {
+    position: absolute; top: 0; right: 0;
+    width: 30%; aspect-ratio: 1 / 1; height: auto;
+    min-width: 13px; max-width: 19px;
+    border-radius: 50%;
+    background: rgba(var(--color-foreground), 0.72);
+    color: rgb(var(--color-background));
+    border: 0; cursor: pointer; padding: 0;
+    display: none; align-items: center; justify-content: center;
+    font-size: clamp(8px, 2.2cqi, 12px); line-height: 1;
+    z-index: 7;                          /* above every neighbouring charm */
+  }
+  .charm-bar__slot.is-filled .charm-bar__slot-remove { display: flex; }
+
+  /* PREVIEW, the client: "so people can see it without the x's". Hides every
+     editing affordance (remove buttons, spot numbers, empty-spot rings) so
+     the shopper sees the finished piece. */
+  .charm-bar__canvas.is-preview .charm-bar__slot-remove,
+  .charm-bar__canvas.is-preview .charm-bar__slot-num { display: none !important; }
+  .charm-bar__canvas.is-preview .charm-bar__slot:not(.is-filled)::before { opacity: 0; }
+  /* The whole strip under the canvas, Preview, Clear all, and the two
+     notes, was set at 0.75-0.85rem, small enough that nobody read any of it
+     and the two buttons looked like fine print rather than controls. */
+  .charm-bar__canvas-actions {
+    display: flex; justify-content: center; align-items: center;
+    gap: 0.7rem; flex-wrap: wrap; margin: 0.6rem 0 0.9rem;
+  }
+  .charm-bar__clear-all {
+    padding: 0.7rem 1.6rem;
+    border: 1.5px solid rgba(var(--color-foreground), 0.45); border-radius: 999px;
+    background: transparent; color: rgb(var(--color-foreground));
+    font-size: 1rem; font-weight: 500; cursor: pointer; opacity: 0.85;
+  }
+  .charm-bar__clear-all:hover { opacity: 1; }
+  .charm-bar__skip {
+    padding: 0.7rem 1.6rem;
+    border: 1.5px dashed rgba(var(--color-foreground), 0.45); border-radius: 999px;
+    background: transparent; color: rgb(var(--color-foreground));
+    font-size: 1rem; font-weight: 500; cursor: pointer; opacity: 0.85;
+  }
+  .charm-bar__skip:hover { opacity: 1; }
+  .charm-bar__skip[hidden] { display: none; }
+  .charm-bar__skip[disabled] { opacity: 0.4; cursor: not-allowed; }
+  /* A passed-over spot: still there, visibly set aside, click to take back. */
+  .charm-bar__slot.is-skipped::before {
+    border-style: dotted !important;
+    opacity: 0.35 !important;
+  }
+  .charm-bar__slot.is-skipped .charm-bar__slot-num { opacity: 0.35; text-decoration: line-through; }
+  .charm-bar__clear-all[hidden], .charm-bar__preview-toggle[hidden] { display: none; }
+  .charm-bar__fit-note {
+    font-size: 0.95rem; line-height: 1.5; opacity: 0.85;
+    margin: 0 auto 0.7rem; max-width: 52ch; text-align: center;
+  }
+  .charm-bar__fit-note--weight { opacity: 0.75; }
+  .charm-bar__preview-toggle {
+    display: inline-flex; align-items: center; gap: 0.4rem;
+    margin: 0; padding: 0.7rem 1.6rem;
+    border: 1.5px solid rgb(var(--color-foreground)); border-radius: 999px;
+    background: transparent; color: rgb(var(--color-foreground));
+    font-size: 1rem; font-weight: 500; cursor: pointer;
+  }
+  .charm-bar__preview-toggle[aria-pressed="true"] {
+    background: rgb(var(--color-foreground)); color: rgb(var(--color-background));
+  }
+
+  /* When the bracelet is FULL (all slots taken), subtle glow */
+  .charm-bar__canvas.is-full .charm-bar__slots { filter: drop-shadow(0 0 6px rgba(212, 175, 55, 0.3)); }
+
+  .charm-bar__scale-note { font-size: 0.85rem; opacity: 0.7; margin: 0 auto; max-width: 52ch; }
+  /* Solid-weave warning, needs to actually be read, so it isn't dimmed like
+     the scale note. Amber rather than red: it's a property of the product, not
+     an error the shopper made. */
+  .charm-bar__dangle-note {
+    font-size: 0.85rem;
+    line-height: 1.45;
+    margin: 0 0 0.6rem;
+    padding: 0.7rem 0.9rem;
+    border-left: 3px solid #b8860b;
+    background: rgba(184, 134, 11, 0.08);
+    border-radius: 4px;
+    text-align: left;
+  }
+  .charm-bar__dangle-note[hidden] { display: none; }
+
+  /* Breathing room between the canvas (step 2) and the charm palette, 
+     the category chips were sitting glued to the bracelet. */
+  .charm-bar__step[aria-labelledby="cb-step4-heading"] { margin-top: 3rem; }
+
+  /* Length picker, 6"/7" bracelets, 16"/18" necklaces.
+     Wrapper adds a top offset so the picker sits BELOW the step-2 heading
+     with breathing room, and a caption below the buttons echoes the pick
+     as a number ("You picked: 7 inches"). */
+  .charm-bar__size-wrap { margin: 1.25rem 0 1rem; }
+  .charm-bar__extra {
+    margin: 0.9rem auto 0; max-width: 46ch; text-align: center;
+  }
+  .charm-bar__extra-label { display: block; font-size: 0.9rem; opacity: 0.75; margin-bottom: 0.45rem; }
+  .charm-bar__extra-btns { display: flex; gap: 0.4rem; justify-content: center; flex-wrap: wrap; }
+  .charm-bar__extra-btn {
+    appearance: none; font: inherit; font-size: 0.85rem;
+    padding: 0.4rem 0.85rem; border-radius: 999px;
+    border: 1.5px solid rgba(var(--color-foreground), 0.3);
+    background: transparent; color: inherit; cursor: pointer;
+  }
+  .charm-bar__extra-btn:hover { background: rgba(0,0,0,0.05); }
+  .charm-bar__extra-btn.is-active {
+    background: rgb(var(--color-foreground)); color: rgb(var(--color-background));
+    border-color: transparent;
+  }
+  .charm-bar__extra-note { font-size: 0.82rem; opacity: 0.7; margin: 0.45rem 0 0; min-height: 1.2em; }
+
+  .charm-bar__sizes { display: flex; gap: 0.65rem; justify-content: center; margin: 0 0 0.45rem; }
+  .charm-bar__size-btn {
+    appearance: none; font: inherit; font-weight: 600; font-size: 1.05rem;
+    padding: 0.65rem 1.6rem; border-radius: 999px;
+    border: 1.5px solid rgba(0,0,0,0.25); background: transparent;
+    cursor: pointer; transition: background 0.15s ease, color 0.15s ease;
+  }
+  .charm-bar__size-btn.is-active {
+    background: rgb(var(--color-foreground));
+    color: rgb(var(--color-background));
+    border-color: transparent;
+  }
+  .charm-bar__size-caption {
+    text-align: center;
+    font-size: 0.95rem;
+    opacity: 0.85;
+    margin: 0;
+    font-weight: 500;
+  }
+  .charm-bar__size-caption strong { font-weight: 700; }
+
+  /* Respect users who prefer reduced motion */
+  @media (prefers-reduced-motion: reduce) {
+    .charm-bar__bracelet-bg,
+    .charm-bar__slot { animation: none !important; }
+  }
+
+  /* Palette, uniform square-tile grid, same treatment as base tiles */
+  .charm-bar__palette {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(85px, 105px));
+    justify-content: start;
+    gap: 0.2rem;
+    max-height: 180px;
+    max-width: 500px;
+    overflow-y: auto;
+    padding: 0.1rem;
+    border: 1px solid rgba(0,0,0,0.08);
+    border-radius: 8px;
+  }
+  /* Phones get their own palette sizing. The compact desktop numbers above
+     (180px tall, 500px wide, 105px columns) were tuned on a wide screen and
+     leave only about 3 of 337 charms visible on a 414px phone, you end up
+     hunting through a letterbox. Taller box + narrower columns shows ~16 at
+     once without making each charm too small to tap. */
+  @media (max-width: 899px) {
+    .charm-bar__palette {
+      /* The palette keeps its OWN scrollbox on phones.
+         Letting the grid run full height (max-height:none/overflow:visible)
+         was tried and broke it: 340 charms have no box to sit in, so they run
+         down the page and paint over the sections below, a tester saw the
+         charms "doubled overtop" of How it works and the add-to-cart button.
+         A bounded scroller is also what the client asked for in the first place:
+         "bracelet will stay at the top of the mobile screen … making it so
+         charms can scroll". */
+      max-height: 58vh;
+      overflow-y: auto;
+      overscroll-behavior: contain;   /* don't hand the scroll to the page mid-list */
+      max-width: none;
+      grid-template-columns: repeat(auto-fill, minmax(78px, 1fr));
+      gap: 0.35rem;
+      padding: 0.35rem;
+      -webkit-overflow-scrolling: touch;
+    }
+    .charm-bar__charm { height: 104px; }
+  }
+
+  .charm-bar__charm {
+    /* Charms are mostly portrait, tall-ish tile lets the icon fill more.
+       The explicit height is what actually holds the tile together: as a grid
+       item the row is content-sized, so aspect-ratio alone left Safari free to
+       take its height from the image instead. Every charm then rendered at its
+       natural size and the palette collapsed into overlapping columns. */
+    aspect-ratio: 4 / 5;
+    height: 118px;
+    display: flex; flex-direction: column; align-items: stretch; gap: 0;
+    padding: 0; border: 1px solid rgba(0,0,0,0.08); border-radius: 6px;
+    background: transparent; cursor: grab; user-select: none;
+    overflow: hidden;
+    transition: transform 0.12s ease, box-shadow 0.12s ease;
+  }
+  .charm-bar__charm:hover { transform: translateY(-1px); box-shadow: 0 3px 8px rgba(0,0,0,0.08); }
+  .charm-bar__charm:active { cursor: grabbing; }
+  /* Staged (tapped, waiting to be dropped on a slot). Works on desktop
+     mouse and mobile tap alike, the primary flow on phones where drag
+     & drop isn't reliable. */
+  .charm-bar__charm.is-staged {
+    outline: 3px solid rgb(var(--color-foreground));
+    outline-offset: 2px;
+    transform: translateY(-2px) scale(1.06);
+    box-shadow: 0 6px 14px rgba(0,0,0,0.18);
+  }
+  /* When a charm is staged, empty slots pulse so the shopper knows
+     where they can drop it. Uses :has() so the whole builder scopes
+     the pulse to when staging is active. */
+  charm-bar-builder:has(.charm-bar__charm.is-staged) .charm-bar__slot:not(.is-filled)::before {
+    animation: cb-slot-pulse 1.2s ease-in-out infinite;
+  }
+  @keyframes cb-slot-pulse {
+    0%, 100% { transform: translate(-50%, -50%) scale(1); border-color: rgba(40, 30, 15, 0.75); }
+    50%      { transform: translate(-50%, -50%) scale(1.35); border-color: rgb(var(--color-foreground)); }
+  }
+  .charm-bar__charm img,
+  .charm-bar__charm .charm-bar__charm-placeholder {
+    flex: 1 1 auto;
+    min-height: 0;
+    width: 100%;
+    /* height:auto, NOT 100%. The tile is a fixed-height flex column, so an
+       image demanding the full height leaves the price nothing and it lands on
+       top of the charm. Letting the image take what remains keeps the price
+       under the picture where it belongs. */
+    height: auto;
+    object-fit: contain;                /* preserve real proportions, don't crop */
+    border-radius: 0;
+    background: transparent;
+    max-width: 100%;
+    max-height: 100%;
+    /* A gentle boost, not the old 1.6. That was set when every charm photo had
+       a wide white margin to swallow; the letter charms are cropped tight now
+       and 1.6 blew them past the edge of the tile. */
+    transform: scale(1.12);
+    /* Multiply, not the SVG chromakey. The palette sits on a light background,
+       where multiplying is visually identical to knocking the white out, and
+       unlike `filter: url(#id)` it is dependable in Safari. The chain photo
+       above already uses the same technique. */
+    mix-blend-mode: multiply;
+  }
+  /* Palette tiles are now transparent, charm cutouts float freely. */
+  .charm-bar__charm { background: transparent; border-color: transparent; }
+  .charm-bar__charm:hover { background: rgba(0,0,0,0.03); }
+  .charm-bar__charm-price { font-size: 0.7rem; opacity: 0.75; text-align: center; flex: 0 0 auto; line-height: 1.1; }
+
+  /* Summary */
+  .charm-bar__summary { padding-top: 0.5rem; }
+  .charm-bar__odd-note {
+    margin: 0 0 0.75rem; padding: 0.75rem 0.95rem;
+    font-size: 0.95rem; line-height: 1.5;
+    border-left: 3px solid #b8860b; background: rgba(184, 134, 11, 0.1);
+    border-radius: 4px;
+  }
+  .charm-bar__odd-note[hidden] { display: none; }
+
+  .charm-bar__totals { display: grid; gap: 0.5rem; margin: 0 0 1rem; padding: 1rem; background: rgba(0,0,0,0.03); border-radius: 8px; }
+  .charm-bar__totals > div { display: flex; justify-content: space-between; }
+  .charm-bar__totals dt { margin: 0; }
+  .charm-bar__totals dd { margin: 0; font-weight: 500; }
+  .charm-bar__totals-grand { padding-top: 0.5rem; border-top: 1px solid rgba(0,0,0,0.1); font-size: 1.05rem; }
+  .charm-bar__totals-grand dt, .charm-bar__totals-grand dd { font-weight: 600; }
+  .charm-bar__add { width: 100%; padding: 0.75rem 1rem; }
+  .charm-bar__add[disabled] { opacity: 0.5; cursor: not-allowed; }
+  .charm-bar__status { margin: 0.5rem 0 0; text-align: center; min-height: 1.2em; font-size: 0.9rem; opacity: 0.8; }
+  .charm-bar__status.is-error { color: rgb(var(--color-alert)); opacity: 1; }
+  .charm-bar__status.is-success { color: rgb(34, 139, 34); opacity: 1; }
+
+  .section-{{ section.id }}-padding {
+    padding-top: calc(var(--padding-top) * 0.75);
+    padding-bottom: calc(var(--padding-bottom) * 0.75);
+  }
+  @media (min-width: 750px) {
+    .section-{{ section.id }}-padding {
+      padding-top: var(--padding-top);
+      padding-bottom: var(--padding-bottom);
+    }
+  }
+
+  /* Small screens: KEEP the 1:1 aspect ratio (was 5/2 which made mobile
+     canvas wide+short, but chain.hole_positions store coords as
+     percentages of a SQUARE canvas, so a 5/2 mobile canvas letterboxed
+     the chain into the middle third and slot coords landed WAY outside
+     the visible chain. Consistent square shape means hole coords
+     translate 1:1 across all viewports). */
+  @media (max-width: 500px) {
+    /* Reserve a tiny bit of horizontal padding so full-height charm
+       slots don't butt against the edge of the screen. */
+    .charm-bar__canvas-wrap { padding: 0 4%; }
+  }
+
+  /* Two-column workspace on wide screens: canvas LEFT, palette RIGHT.
+     Palette nudged down a bit so it starts below the canvas heading. */
+  .charm-bar__workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.5rem;
+    align-items: start;
+    margin-bottom: 2.5rem;
+  }
+  .charm-bar__workspace > .charm-bar__step { margin-bottom: 0; }
+  @media (min-width: 900px) {
+    .charm-bar__workspace {
+      grid-template-columns: minmax(0, 1.6fr) minmax(260px, 0.7fr);
+    }
+
+    /* ---- DESKTOP HEIGHT CAP -------------------------------------------
+       The canvas is 3:4, so a 755px-wide column rendered it 1006px tall, 
+       taller than the browser window itself. You could never see the whole
+       piece and the charm list at once: picking a charm meant scrolling away
+       from the thing you were building, then scrolling back to see where it
+       landed. Meanwhile the palette next to it was a 280px letterbox holding
+       327 charms, so the two columns were wildly different heights and never
+       lined up.
+
+       Cap the height by constraining WIDTH, the same trick the mobile query
+       below already uses. Touching aspect-ratio would move every stored hole,
+       because each one is a percentage of a 3:4 box. */
+    .charm-bar__viewport {
+      width: min(100%, calc(var(--cb-desk-h) * 3 / 4));
+      margin-inline: auto;
+    }
+    /* A cropped necklace is shorter than 3:4, so it can take more width for
+       the same on-screen height. */
+    .charm-bar__viewport.is-cropped {
+      width: min(100%, calc(var(--cb-desk-h) * 3 / 4 / var(--cb-visible, 1)));
+    }
+
+    /* Palette fills the column instead of that 280px slot, so it ends level
+       with the bottom of the piece. The 10rem is the category pills plus the
+       step heading sitting above it. */
+    .charm-bar__workspace .charm-bar__palette {
+      max-height: calc(var(--cb-desk-h) - 10rem);
+      max-width: none;
+    }
+    /* Canvas + palette top-aligned so their headings sit on the same level. */
+    .charm-bar__workspace { align-items: start; }
+    /* Notes sit back under the canvas, not spanning both columns. */
+    .charm-bar__notes { grid-column: 1; }
+
+    /* The blurb under the canvas gets room to breathe on a wide screen.
+       Deliberately desktop-only, the mobile sizing above is what the client
+       already signed off, and a phone has no width to spare. */
+    .charm-bar__fit-note {
+      font-size: 1.05rem; line-height: 1.65;
+      max-width: 62ch; margin-bottom: 1rem;
+    }
+    .charm-bar__scale-note { font-size: 0.95rem; max-width: 62ch; margin-top: 0.4rem; }
+    .charm-bar__canvas-actions { gap: 1rem; margin: 1rem 0 1.3rem; }
+
+    /* Keep the piece you're building on screen while the charm list scrolls
+       past it, otherwise you scroll to reach a charm and lose sight of the
+       bracelet you're dropping it onto. Sticky existed only under the 899px
+       mobile query, so desktop never got it.
+
+       `align-items: start` above is what makes this work: a stretched grid
+       item is as tall as the row and has nothing to slide within. */
+    .charm-bar__workspace > .charm-bar__step[aria-labelledby="cb-step3-heading"] {
+      position: sticky;
+      top: 1rem;
+      /* Below the palette's category pills, which have their own stacking. */
+      z-index: 5;
+    }
+  }
+
+  /* Metal filter, sits above the category pills and composes with them. */
+  .cb-metal-tabs {
+    display: flex; align-items: center; flex-wrap: wrap;
+    gap: 0.35rem; margin: 0 0 0.5rem;
+  }
+  .cb-metal-label { font-size: 0.8rem; opacity: 0.7; margin-right: 0.15rem; }
+  .cb-metal-tab {
+    appearance: none; font: inherit; font-size: 0.8rem;
+    padding: 0.25rem 0.7rem; border-radius: 999px;
+    border: 1.5px solid rgba(0,0,0,0.18); background: transparent;
+    color: inherit; cursor: pointer;
+  }
+  .cb-metal-tab:hover { background: rgba(0,0,0,0.05); }
+  .cb-metal-tab.is-active {
+    background: rgb(var(--color-foreground));
+    color: rgb(var(--color-background));
+    border-color: transparent;
+  }
+
+  .charm-bar__empty--region {
+    max-width: 46ch; margin: 1rem auto; text-align: center;
+    padding: 1rem 1.1rem; line-height: 1.55;
+    border-left: 3px solid #b8860b; background: rgba(184, 134, 11, 0.08);
+    border-radius: 4px;
+  }
+
+  /* [hidden] must beat `display: flex` so category filter can actually hide charms. */
+  .charm-bar__charm[hidden] { display: none !important; }
+
+  /* Category filter tabs, filter the charm palette in-page */
+  .cb-cat-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin: 0 0 1rem;
+  }
+  .cb-cat-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.45rem;
+    padding: 0.65rem 1.1rem;
+    border: 0;
+    border-radius: 999px;
+    background: rgba(0,0,0,0.06);
+    color: inherit;
+    font: inherit;
+    font-size: 1rem;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.12s ease, color 0.12s ease, transform 0.08s ease;
+  }
+  .cb-cat-tab:hover { background: rgba(0,0,0,0.11); transform: translateY(-1px); }
+  .cb-cat-tab.is-active {
+    background: rgb(var(--color-foreground));
+    color: rgb(var(--color-background));
+  }
+  .cb-cat-tab__count {
+    font-size: 0.85rem;
+    opacity: 0.65;
+    font-weight: 500;
+  }
+  .cb-cat-tab.is-active .cb-cat-tab__count { opacity: 0.85; }
+  @media (max-width: 750px) {
+    .cb-cat-tabs {
+      flex-wrap: nowrap;
+      overflow-x: auto;
+      padding-bottom: 4px;
+      margin-left: -4%;
+      margin-right: -4%;
+      padding-left: 4%;
+      padding-right: 4%;
+      scroll-snap-type: x proximity;
+    }
+    .cb-cat-tab { flex: 0 0 auto; scroll-snap-align: start; }
+  }
+  .cb-cat-empty { text-align: center; opacity: 0.7; padding: 1.5rem 0; }
+
+  /* ---- MOBILE: keep the piece in view while picking charms ----------------
+     Without this a shopper scrolls down to the charm list, taps one, then has
+     to scroll back up to see where it landed, for every single charm. The
+     preview now sticks to the top of the screen and the charm list scrolls
+     underneath it.
+
+     The canvas MUST stay 3:4, every stored hole position is a percentage of
+     a 3:4 box, so the height is capped by constraining WIDTH (46vh * 3/4)
+     rather than by touching aspect-ratio. */
+  @media (max-width: 899px) {
+    /* Sticky has to sit on the STEP, not on .charm-bar__canvas-wrap. A sticky
+       element can only travel inside its own containing block, and the wrap's
+       block is the canvas step, which is exactly as tall as the canvas, so
+       there was zero room to move and it never stuck. The step is a grid item
+       of .charm-bar__workspace, which also holds the charm palette, so making
+       the step sticky gives it the palette's full height to travel through. */
+    .charm-bar__workspace > .charm-bar__step[aria-labelledby="cb-step3-heading"] {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgb(var(--color-background));
+    }
+    .charm-bar__canvas-wrap {
+      z-index: 20;
+      background: rgb(var(--color-background));
+      padding-top: 0.4rem;
+      padding-bottom: 0.4rem;
+      box-shadow: 0 8px 14px -10px rgba(0, 0, 0, 0.35);
+    }
+    /* Cap the height by constraining WIDTH, on the viewport, the canvas
+       itself must keep filling it so the 3:4 geometry is untouched. A cropped
+       necklace is shorter than 3:4, so it may take the full width. */
+    .charm-bar__viewport {
+      width: min(100%, calc(46vh * 3 / 4));
+      margin-inline: auto;
+    }
+    .charm-bar__viewport.is-cropped { width: min(100%, calc(46vh * 3 / 4 / var(--cb-visible, 1))); }
+    .charm-bar__canvas { width: 100%; margin-inline: auto; }
+    /* scroll the palette itself rather than the page, so the sticky preview
+       never fights a nested scroll container */
+    .charm-bar__palette { max-height: 42vh; }
+    .charm-bar__scale-note { display: none; }
+    /* Preview + Skip a spot + Clear all have to fit one row at 390px, or the
+       sticky block grows a whole line and pushes into the charm list. */
+    .charm-bar__canvas-actions { gap: 0.35rem; margin: 0.35rem 0 0.5rem; }
+    .charm-bar__preview-toggle,
+    .charm-bar__clear-all,
+    .charm-bar__skip { padding: 0.5rem 0.85rem; font-size: 0.85rem; }
+  }
+  /* sticky needs no clipping ancestor between the wrap and the viewport */
+  @media (max-width: 899px) {
+    charm-bar-builder,
+    .charm-bar__step { overflow: visible; }
+  }
+</style>
+
+<script src="{{ 'charm-hole-detect.js' | asset_url }}" defer></script>
+<script src="{{ 'charm-bar.js' | asset_url }}" defer></script>
+<script src="{{ 'charm-bar-tracer.js' | asset_url }}" defer></script>
+
+<script>
+(function () {
+  const tabs = document.querySelectorAll('[data-cat-tabs] .cb-cat-tab');
+  if (!tabs.length) return;
+  const palette = document.querySelector('[data-palette]');
+  const loading = document.querySelector('[data-palette-loading]');
+  const empty   = document.querySelector('[data-cat-empty]');
+  if (!palette) return;
+
+  const CHARM_COLLECTION = palette.dataset.charmCollection || 'charms';
+  const DEFAULT_W_MM = parseFloat(palette.dataset.defaultWMm) || 9;
+
+  // {productId: [widthMm, heightMm]} for every charm the client has measured.
+  // Emitted from a shop metafield because products.json omits metafields.
+  const CHARM_DIMS = (function () {
+    const el = document.querySelector('[data-charm-dims]');
+    if (!el) return {};
+    try {
+      // The metafield holds a JSON string, which Liquid's `json` filter then
+      // wraps as a JSON string literal, so it needs unwrapping twice.
+      let raw = JSON.parse(el.textContent.trim());
+      if (typeof raw === 'string') raw = JSON.parse(raw);
+      return (raw && typeof raw === 'object') ? raw : {};
+    } catch (e) {
+      console.warn('[charm-bar] charm dimensions unreadable:', e);
+      return {};
+    }
+  })();
+  const PAGE_SIZE = 250; // Shopify products.json max
+  const cache = new Map(); // handle → array of product objects
+
+  // Pill data-cat looks like "theme:kids" or "all". Map to a collection handle:
+  //   all       → CHARM_COLLECTION (typically 'charms')
+  //   theme:kids → 'theme-kids'
+  function catToHandle(cat) {
+    if (cat === 'all') return CHARM_COLLECTION;
+    const slug = cat.replace(/^theme:/, '');
+    return 'theme-' + slug;
+  }
+
+  async function fetchAllPages(handle) {
+    if (cache.has(handle)) return cache.get(handle);
+    const products = [];
+    for (let page = 1; page <= 5; page++) {
+      const url = '/collections/' + encodeURIComponent(handle) +
+                  '/products.json?limit=' + PAGE_SIZE + '&page=' + page;
+      const r = await fetch(url, { headers: { 'Accept': 'application/json' } });
+      if (!r.ok) break;
+      const data = await r.json();
+      const ps = (data && data.products) || [];
+      products.push(...ps);
+      if (ps.length < PAGE_SIZE) break; // last page
+    }
+    cache.set(handle, products);
+    return products;
+  }
+
+  /**
+   * Gold or Silver, for the metal filter.
+   *
+   * Most charms carry it as a tag; a few sell both finishes as variants of one
+   * listing (option value "Gold" / "Silver"), so the variant wins when it says
+   * so. About a quarter of the catalogue says nothing either way, those stay
+   * under "Any" and simply don't appear when a metal is chosen, which is
+   * better than guessing wrong and showing a silver charm under Gold.
+   */
+  function metalOf(p, v) {
+    const opt = [v && v.option1, v && v.option2]
+      .map(x => String(x || '').toLowerCase());
+    if (opt.includes('gold')) return 'Gold';
+    if (opt.includes('silver')) return 'Silver';
+    const tags = (p.tags || []).map(t => String(t).toLowerCase());
+    const gold   = tags.some(t => t.indexOf('gold') !== -1);
+    const silver = tags.some(t => t.indexOf('silver') !== -1);
+    if (gold && !silver) return 'Gold';
+    if (silver && !gold) return 'Silver';
+    if (gold && silver) return 'both';
+    const title = String(p.title || '').toLowerCase();
+    if (title.indexOf('gold') !== -1 && title.indexOf('silver') === -1) return 'Gold';
+    if (title.indexOf('silver') !== -1 && title.indexOf('gold') === -1) return 'Silver';
+    return '';
+  }
+
+  function themesFromTags(tags) {
+    return (tags || [])
+      .map(t => String(t).toLowerCase())
+      .filter(t => t.indexOf('theme:') === 0)
+      .join(' ');
+  }
+
+  function firstVariantOrFallback(p) {
+    const v = (p.variants || [])[0];
+    return v || { id: 0, price: '0.00' };
+  }
+
+  /**
+   * One palette tile per CHARM, which is not the same as one per listing.
+   *
+   * The initial charms are sold as a single listing with a variant per letter,
+   * so rendering one tile per product put a lone "A" in the palette and made
+   * the other 25 letters unreachable, the shopper could not build "MEG".
+   * (It is also why a handful of one-letter "Classic Initial X" products were
+   * created by hand: a workaround for this.)
+   *
+   * A variant only earns its own tile when it carries its own photo. That is
+   * exactly the letter/colour case, and it keeps listings whose variants are
+   * merely sizes or lengths as the single tile they should be.
+   */
+  function tilesFor(p) {
+    const vs = p.variants || [];
+    // SOLD OUT charms are not offered at all (Geri). Letting someone build a
+    // bracelet around a charm that cannot ship only defers the bad news to
+    // checkout, by which point they have designed the whole piece around it.
+    //
+    // The multi-variant branch below already drops unavailable variants one by
+    // one; this catches the single-variant charms, which is all fourteen of the
+    // currently sold-out ones.
+    //
+    // Fails OPEN on purpose: a charm is hidden only when we positively know
+    // every variant is unavailable. Missing or malformed data leaves it
+    // showing, because wrongly hiding stock the client has is worse than showing
+    // one she doesn't.
+    if (vs.length && vs.every(v => v && v.available === false)) return [];
+    const withPhoto = vs.filter(v => v.featured_image && v.featured_image.src).length;
+    // What makes a listing "several charms" is what its options MEAN, not how
+    // many happen to be photographed, a 52-letter listing with 22 photos is
+    // still 22 separate charms, and a ratio test wrongly collapsed it back to
+    // one tile. Length/size options never split, since those are one charm
+    // offered in variations.
+    const names = (p.options || []).map(o => String(o && o.name != null ? o.name : o).toLowerCase());
+    const perCharm = names.some(n => /letter|initial|colou?r|metal|style|charm/.test(n));
+    const distinct = vs.length > 1 && withPhoto >= 2
+      && (perCharm || withPhoto >= vs.length / 2);
+    if (!distinct) return [{ p, v: firstVariantOrFallback(p), label: p.title || '' }];
+    // Only letters that have their OWN photo get a tile. Falling back to the
+    // product image would put, say, an "A" picture on the V tile, worse than
+    // leaving V out, because the shopper would place what looks like an A and
+    // get a V. Letters reappear the moment the client sends a photo for them.
+    return vs
+      .filter(v => v.available !== false && v.featured_image && v.featured_image.src)
+      .map(v => ({ p, v, label: (p.title || '') + ', ' + (v.title || '').replace(/ \/ /g, ' ') }));
+  }
+
+  function priceCents(v) {
+    // /products.json returns price as string like "14.00"
+    if (v == null) return 0;
+    const num = parseFloat(v.price);
+    return Number.isFinite(num) ? Math.round(num * 100) : 0;
+  }
+
+  function moneyFmt(cents) {
+    return '$' + (cents / 100).toFixed(2);
+  }
+
+  function imageUrlFor(p) {
+    const img = (p.images && p.images[0]) || null;
+    if (!img) return '';
+    const src = img.src || '';
+    // Convert .../products/foo.jpg?v=... to a 200-width variant Shopify supports
+    return src.replace(/(\.[a-zA-Z]+)(\?|$)/, '_200x$1$2');
+  }
+
+  /**
+   * Assign real `src` only when a tile scrolls near the viewport. Without
+   * this, rendering the whole collection fired one image request per charm
+   * all at once and none of them finished, the palette looked empty.
+   */
+  // Observe the TILE, not the <img>. A src-less img here is a flex child
+  // with no intrinsic size, so it collapses to zero height and a zero-area
+  // target never reports isIntersecting, the images would stay deferred
+  // forever. The tile has a real box (aspect-ratio), so it triggers reliably.
+  // How many tiles get their image immediately. Covers well past the visible
+  // area of the palette so scrolling feels instant.
+  const EAGER_IMAGES = 40;
+
+  function loadTileImage(tile) {
+    const img = tile && tile.querySelector('img[data-src]');
+    if (img) { img.src = img.dataset.src; delete img.dataset.src; }
+  }
+
+  // Observes the TILE, not the <img>: a src-less img is a flex child with no
+  // intrinsic size, and a zero-area target never reports isIntersecting.
+  // Default (viewport) root, an explicit `root: palette` never fired here.
+  const tileObserver = ('IntersectionObserver' in window)
+    ? new IntersectionObserver((entries, obs) => {
+        for (const e of entries) {
+          if (!e.isIntersecting) continue;
+          loadTileImage(e.target);
+          obs.unobserve(e.target);
+        }
+      }, { rootMargin: '400px' })
+    : null;
+
+  function watchTile(tile) {
+    if (!tile) return;
+    if (tileObserver) tileObserver.observe(tile);
+    else loadTileImage(tile);
+  }
+
+  function renderProducts(list) {
+    palette.innerHTML = '';
+    if (!list.length) {
+      if (empty) empty.hidden = false;
+      return;
+    }
+    if (empty) empty.hidden = true;
+    const frag = document.createDocumentFragment();
+    list.flatMap(tilesFor).forEach(({ p, v, label }) => {
+      const cents = priceCents(v);
+      // Real measured size when the client has entered one, else the section
+      // default. Without this every charm renders at the same size.
+      const dim = CHARM_DIMS[String(p.id)];
+      const wMm = dim ? dim[0] : DEFAULT_W_MM;
+      const hMm = dim ? dim[1] : DEFAULT_W_MM;
+      const themes = themesFromTags(p.tags);
+      const title = label.replace(/"/g, '&quot;');
+      const img = (v.featured_image && v.featured_image.src) || imageUrlFor(p);
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'charm-bar__charm';
+      btn.setAttribute('data-charm', '');
+      btn.setAttribute('data-variant-id', String(v.id));
+      btn.setAttribute('data-product-id', String(p.id));
+      btn.setAttribute('data-title', title);
+      btn.setAttribute('data-price', String(cents));
+      btn.setAttribute('data-width-mm', String(wMm));
+      btn.setAttribute('data-height-mm', String(hMm));
+      btn.setAttribute('data-themes', themes);
+      btn.setAttribute('data-metal', metalOf(p, v));
+      btn.setAttribute('data-image', img);
+      btn.setAttribute('draggable', 'true');
+      btn.setAttribute('aria-label', 'Add ' + title + ' to bracelet');
+      btn.style.setProperty('--charm-w-mm', String(wMm));
+      btn.style.setProperty('--charm-h-mm', String(hMm));
+
+      if (img) {
+        const el = document.createElement('img');
+        el.loading = 'lazy';
+        // data-src, not src: `loading="lazy"` only defers images already in
+        // the document, so assigning .src while detached fires the request
+        // immediately. Across 300+ charms that meant hundreds of parallel
+        // requests and a palette of blank tiles. imgObserver promotes this
+        // to a real src once the tile nears the viewport.
+        el.dataset.src = img;
+        el.alt = title;
+        btn.appendChild(el);
+      }
+      const price = document.createElement('span');
+      price.className = 'charm-bar__charm-price';
+      price.textContent = moneyFmt(cents);
+      btn.appendChild(price);
+
+      frag.appendChild(btn);
+    });
+    palette.appendChild(frag);
+    // Load the first screenful eagerly and defer the rest. Eager-loading a
+    // fixed batch means charms still paint when IntersectionObserver is
+    // throttled (background tab) or unsupported, while the tail stays lazy so
+    // we never fire 300+ image requests at once.
+    const tiles = [...palette.querySelectorAll('.charm-bar__charm')];
+    tiles.slice(0, EAGER_IMAGES).forEach(loadTileImage);
+    tiles.slice(EAGER_IMAGES).forEach(watchTile);
+
+    // Let the CharmBarBuilder web component pick up the new buttons, 
+    // it caches this.charmButtons at connect time, so re-wiring keeps
+    // drag/tap-to-drop functional after each palette swap.
+    const cb = document.querySelector('charm-bar-builder');
+    if (cb && typeof cb.rewireCharms === 'function') cb.rewireCharms();
+
+    // The palette is rebuilt on every category switch, so the metal choice has
+    // to be re-applied to the new tiles or it silently resets to Any.
+    applyMetalFilter();
+  }
+
+  // ---- Metal filter -------------------------------------------------------
+  let activeMetal = 'all';
+  const metalTabs = Array.from(document.querySelectorAll('[data-metal-tabs] .cb-metal-tab'));
+  const metalEmpty = document.querySelector('[data-cat-empty]');
+
+  function applyMetalFilter() {
+    let shown = 0;
+    palette.querySelectorAll('.charm-bar__charm').forEach(el => {
+      const m = el.dataset.metal || '';
+      const ok = activeMetal === 'all' || m === activeMetal || m === 'both';
+      el.hidden = !ok;
+      if (ok) shown++;
+    });
+    return shown;
+  }
+
+  metalTabs.forEach(btn => {
+    btn.addEventListener('click', () => {
+      activeMetal = btn.dataset.metal;
+      metalTabs.forEach(b => {
+        const on = b === btn;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-checked', on ? 'true' : 'false');
+      });
+      applyMetalFilter();
+    });
+  });
+
+  async function selectCategory(cat) {
+    const handle = catToHandle(cat);
+    if (loading && !palette.contains(loading)) palette.appendChild(loading);
+    if (loading) loading.hidden = false;
+    palette.querySelectorAll('.charm-bar__charm').forEach(el => el.remove());
+    try {
+      const products = await fetchAllPages(handle);
+      // Italian charms are a different physical system (flat links that slot
+      // into a stretch bracelet) and don't belong on a dangle charm bar. The
+      // `charms` smart collection matches on $-price tags with OR logic, and
+      // Shopify won't let an exclusion rule join a disjunctive set, so the
+      // filter lives here. Also catches any future strays automatically.
+      renderProducts(products.filter(p => p.product_type !== 'Italian Charm'));
+    } catch (e) {
+      console.warn('[charm-bar] fetch failed for', handle, e);
+      palette.innerHTML = '<p class="charm-bar__empty">Couldn\'t load charms, please refresh.</p>';
+    } finally {
+      if (loading) loading.hidden = true;
+    }
+  }
+
+  tabs.forEach(tab => {
+    tab.addEventListener('click', () => {
+      tabs.forEach(t => {
+        const on = t === tab;
+        t.classList.toggle('is-active', on);
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      selectCategory(tab.dataset.cat);
+    });
+  });
+
+  // Lazy: fetch "All" only when the palette scrolls into view.
+  // Shoppers who never scroll to step 4 don't pay the network cost.
+  let armed = false;
+  const trigger = () => { if (armed) return; armed = true; selectCategory('all'); };
+  if ('IntersectionObserver' in window) {
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some(e => e.isIntersecting)) { trigger(); io.disconnect(); }
+    }, { rootMargin: '200px' });
+    io.observe(palette);
+  } else {
+    // No IO support, just fetch immediately.
+    trigger();
+  }
+})();
+</script>
+
+{% schema %}
+{
+  "name": "Charm bar builder",
+  "tag": "section",
+  "class": "section",
+  "settings": [
+    { "type": "text", "id": "title", "label": "Heading", "default": "Build your bracelet" },
+    { "type": "text", "id": "subtitle", "label": "Subtitle", "default": "Pick a bracelet base and add your favorite charms." },
+    {
+      "type": "select",
+      "id": "heading_size",
+      "label": "Heading size",
+      "options": [
+        { "value": "h2", "label": "Medium" },
+        { "value": "h1", "label": "Large" },
+        { "value": "h0", "label": "Extra large" }
+      ],
+      "default": "h1"
+    },
+    { "type": "range", "id": "min_category_count", "min": 1, "max": 20, "step": 1, "label": "Hide a category below this many charms", "default": 5, "info": "A tab that opens onto one or two charms reads as broken. They stay reachable under All." },
+    { "type": "range", "id": "charm_boost_pct", "min": 100, "max": 200, "step": 5, "unit": "%", "label": "Charm size boost", "default": 135, "info": "Uniform. Relative sizes stay exact, an 18mm charm is still twice a 9mm one. 100% = exact real-world scale." },
+    { "type": "text", "id": "length_addon_handle", "label": "Custom-length add-on product handle", "default": "custom-chain-length", "info": "One $5 line added per extra step. Created by scripts/shopify-admin/create-length-addon.mjs" },
+    { "type": "range", "id": "length_step_inches", "min": 1, "max": 4, "step": 1, "unit": "in", "label": "Inches per extra-length step", "default": 2 },
+    { "type": "range", "id": "length_max_steps", "min": 1, "max": 8, "step": 1, "label": "Most extra-length steps offered", "default": 4 },
+    { "type": "collection", "id": "bracelet_collection", "label": "Bracelet-base collection", "info": "Bases shown when customer picks the Bracelet tab. Recommended: chains" },
+    { "type": "collection", "id": "necklace_collection", "label": "Necklace-base collection", "info": "Bases shown when customer picks the Necklace tab. Recommended: necklaces" },
+    { "type": "collection", "id": "charm_collection", "label": "Charm collection" },
+    { "type": "header", "content": "Physical scale, real-world sizing" },
+    { "type": "range", "id": "bracelet_length_mm", "min": 150, "max": 260, "step": 5, "unit": "mm", "label": "Bracelet length", "default": 200, "info": "200 mm ≈ 8 inches; 180 mm ≈ 7 inches" },
+    { "type": "range", "id": "necklace_length_mm", "min": 350, "max": 700, "step": 10, "unit": "mm", "label": "Necklace length", "default": 450, "info": "450 mm ≈ 18 inches (matinee); 400 mm ≈ 16 inches (choker); 600 mm ≈ 24 inches (opera)" },
+    { "type": "range", "id": "charm_size_mm", "min": 6, "max": 25, "step": 1, "unit": "mm", "label": "Charm width", "default": 9, "info": "9 mm for Italian rectangle charms; 12 to 18 mm for classic charms" },
+    { "type": "header", "content": "Necklace charm placement" },
+    { "type": "checkbox", "id": "necklace_bottom_only", "label": "Charms only along the bottom of a necklace", "default": true, "info": "Charms hang on the lower curve rather than climbing towards the clasp." },
+    { "type": "range", "id": "necklace_bottom_pct", "min": 25, "max": 100, "step": 5, "unit": "%", "label": "How much of the necklace can hold charms", "default": 55, "info": "Measured up from the lowest attach point. 100% uses the whole chain." },
+    { "type": "range", "id": "dangle_bottom_pct", "min": 20, "max": 100, "step": 5, "unit": "%", "label": "Solid-weave: how much of the chain holds charms", "default": 40, "info": "Solid woven chains have no open links, so charms slide to the bottom and bunch together." },
+    { "type": "range", "id": "dangle_max_slots", "min": 2, "max": 12, "step": 1, "label": "Solid-weave: max charms", "default": 3 },
+    { "type": "range", "id": "max_slots_override", "min": 0, "max": 30, "step": 1, "label": "Max slots (0 = auto)", "default": 0, "info": "Auto-computed from length ÷ charm size unless overridden." },
+    { "type": "header", "content": "Appearance" },
+    { "type": "color_scheme", "id": "color_scheme", "label": "Color scheme", "default": "scheme-1" },
+    { "type": "range", "id": "padding_top", "min": 0, "max": 120, "step": 4, "unit": "px", "label": "Top padding", "default": 40 },
+    { "type": "range", "id": "padding_bottom", "min": 0, "max": 120, "step": 4, "unit": "px", "label": "Bottom padding", "default": 40 }
+  ],
+  "presets": [
+    { "name": "Charm bar builder" }
+  ]
+}
+{% endschema %}
